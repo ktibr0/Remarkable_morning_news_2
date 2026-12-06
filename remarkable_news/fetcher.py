@@ -15,6 +15,7 @@ import trafilatura
 from lxml import html as lxml_html
 
 from .db import add_issue, connect, get_settings, utcnow
+from .netguard import guarded_client
 
 
 ALLOWED_TAGS = [
@@ -231,7 +232,7 @@ async def collect(run_id: int) -> tuple[int, int, int, int]:
     settings = get_settings()
     timeout = httpx.Timeout(float(settings["request_timeout_seconds"]))
     limits = httpx.Limits(max_connections=10, max_keepalive_connections=5)
-    async with httpx.AsyncClient(timeout=timeout, limits=limits, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
+    async with guarded_client(timeout=timeout, limits=limits, follow_redirects=True, headers={"User-Agent": USER_AGENT}) as client:
         with connect() as db:
             feeds = [dict(row) for row in db.execute("SELECT * FROM feeds WHERE enabled=1 ORDER BY id")]
         feed_results = await asyncio.gather(*(fetch_feed(client, feed, run_id) for feed in feeds))

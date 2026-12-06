@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import hashlib
 import os
 import re
 from dataclasses import dataclass
@@ -14,7 +13,8 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 from lxml import html as lxml_html
 
 from .config import EDITIONS_DIR, GOTENBERG_URL, IMAGES_DIR, LOGS_DIR, RMAPI_CONFIG
-from .db import add_issue, connect, get_settings, utcnow
+from .db import add_issue, connect, get_settings, rows, utcnow
+from .netguard import guarded_client
 
 
 templates = Environment(
@@ -156,6 +156,23 @@ def _add_lead_image(content: str, image_url: str | None) -> str:
         return content
 
 
+async def _download_limited(
+    client: httpx.AsyncClient, url: str, headers: dict[str, str], max_bytes: int
+) -> tuple[bytes, str] | None:
+    """Download at most max_bytes; return None as soon as the body is known to be larger."""
+    async with client.stream("GET", url, headers=headers) as response:
+        response.raise_for_status()
+        declared = response.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > max_bytes:
+            return None
+        payload = bytearray()
+        async for chunk in response.aiter_bytes():
+            payload.extend(chunk)
+            if len(payload) > max_bytes:
+                return None
+        return bytes(payload), response.headers.get("content-type", "")
+
+
 async def embed_images(
     content: str,
     client: httpx.AsyncClient,
@@ -175,16 +192,15 @@ async def embed_images(
             headers = {"Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"}
             if referer and referer.startswith(("http://", "https://")):
                 headers["Referer"] = referer
-            response = await client.get(source, headers=headers)
-            response.raise_for_status()
-            payload = response.content
-            mime = _image_mime(response.headers.get("content-type", ""), payload)
-            if not mime or len(payload) > max_bytes:
+            fetched = await _download_limited(client, source, headers, max_bytes)
+            if fetched is None:
                 image.drop_tree()
                 continue
-            suffix = {"image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif", "image/webp": ".webp"}.get(mime, ".img")
-            cache_path = IMAGES_DIR / f"{hashlib.sha256(source.encode()).hexdigest()}{suffix}"
-            cache_path.write_bytes(payload)
+            payload, content_type = fetched
+            mime = _image_mime(content_type, payload)
+            if not mime:
+                image.drop_tree()
+                continue
             encoded = base64.b64encode(payload).decode("ascii")
             image.set("src", f"data:{mime};base64,{encoded}")
             for attribute in ("srcset", "loading", "style", "width", "height"):
@@ -207,7 +223,7 @@ async def render_edition(run_id: int) -> int | None:
 
     if settings["include_images"]:
         timeout = httpx.Timeout(float(settings["request_timeout_seconds"]))
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+        async with guarded_client(timeout=timeout, follow_redirects=True) as client:
             for article in articles:
                 article["content_html"] = _add_lead_image(article["content_html"], article.get("image_url"))
                 article["content_html"] = await embed_images(
@@ -343,4 +359,14 @@ def cleanup_retention() -> int:
             db.execute("DELETE FROM editions WHERE id=?", (edition["id"],))
             deleted += 1
         db.execute("DELETE FROM issues WHERE resolved_at IS NOT NULL AND resolved_at < ?", (cutoff.isoformat(),))
+    # Older versions cached every downloaded image here and never read or removed them.
+    if IMAGES_DIR.is_dir():
+        for cached in IMAGES_DIR.iterdir():
+            if cached.is_file() and cached.stat().st_mtime < cutoff.timestamp():
+                cached.unlink(missing_ok=True)
     return deleted
+
+
+def failed_upload_ids() -> list[int]:
+    """Editions whose upload failed earlier and that still exist (oldest first)."""
+    return [row["id"] for row in rows("SELECT id FROM editions WHERE status='upload_failed' ORDER BY id")]
