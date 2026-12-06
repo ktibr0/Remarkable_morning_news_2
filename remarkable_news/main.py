@@ -1,13 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import hmac
+import logging
+import os
+import sqlite3
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -31,8 +37,30 @@ class AuthCode(BaseModel):
     code: str = Field(min_length=1, max_length=100)
 
 
+logger = logging.getLogger(__name__)
+OPEN_PATHS = {"/health"}
+
+
+def credentials_valid(header: str | None, username: str, password: str) -> bool:
+    if not header or not header.lower().startswith("basic "):
+        return False
+    try:
+        decoded = base64.b64decode(header[6:].strip(), validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError):
+        return False
+    given_user, _, given_password = decoded.partition(":")
+    user_ok = hmac.compare_digest(given_user.encode(), username.encode())
+    password_ok = hmac.compare_digest(given_password.encode(), password.encode())
+    return user_ok and password_ok
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    if not os.getenv("APP_PASSWORD"):
+        logger.warning(
+            "APP_PASSWORD is not set: the web UI and API are open to anyone who can reach "
+            "this port. Set APP_PASSWORD to require a login."
+        )
     ensure_directories()
     init_db()
     task = asyncio.create_task(scheduler_loop())
@@ -44,6 +72,21 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Remarkable News", version="0.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(packages=[("remarkable_news", "static")]), name="static")
+
+
+@app.middleware("http")
+async def require_password(request: Request, call_next):
+    """HTTP Basic auth for everything except the health check, when APP_PASSWORD is set."""
+    password = os.getenv("APP_PASSWORD", "")
+    if password and request.url.path not in OPEN_PATHS:
+        username = os.getenv("APP_USERNAME", "admin")
+        if not credentials_valid(request.headers.get("authorization"), username, password):
+            return PlainTextResponse(
+                "Authentication required",
+                status_code=401,
+                headers={"WWW-Authenticate": 'Basic realm="reMarkable News", charset="UTF-8"'},
+            )
+    return await call_next(request)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -80,11 +123,15 @@ def list_feeds() -> list[dict[str, Any]]:
     return rows("SELECT * FROM feeds ORDER BY name COLLATE NOCASE")
 
 
-@app.post("/api/feeds", status_code=201)
-def create_feed(feed: FeedCreate) -> dict[str, Any]:
-    parsed = urlparse(feed.url)
+def validate_feed_url(url: str) -> None:
+    parsed = urlparse(url.strip())
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise HTTPException(422, "Нужен корректный HTTP(S) URL")
+
+
+@app.post("/api/feeds", status_code=201)
+def create_feed(feed: FeedCreate) -> dict[str, Any]:
+    validate_feed_url(feed.url)
     try:
         with connect() as db:
             cursor = db.execute(
@@ -101,13 +148,17 @@ def create_feed(feed: FeedCreate) -> dict[str, Any]:
 
 @app.patch("/api/feeds/{feed_id}")
 def update_feed(feed_id: int, feed: FeedCreate) -> dict[str, Any]:
-    with connect() as db:
-        cursor = db.execute(
-            "UPDATE feeds SET name=?, url=?, enabled=? WHERE id=?",
-            (feed.name.strip(), feed.url.strip(), int(feed.enabled), feed_id),
-        )
-        if cursor.rowcount == 0:
-            raise HTTPException(404, "Лента не найдена")
+    validate_feed_url(feed.url)
+    try:
+        with connect() as db:
+            cursor = db.execute(
+                "UPDATE feeds SET name=?, url=?, enabled=? WHERE id=?",
+                (feed.name.strip(), feed.url.strip(), int(feed.enabled), feed_id),
+            )
+            if cursor.rowcount == 0:
+                raise HTTPException(404, "Лента не найдена")
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(409, "Эта лента уже добавлена") from exc
     return rows("SELECT * FROM feeds WHERE id=?", (feed_id,))[0]
 
 
@@ -197,7 +248,8 @@ def resolve_issue(issue_id: int) -> dict[str, bool]:
 def retry_failed() -> dict[str, int]:
     with connect() as db:
         cursor = db.execute(
-            "UPDATE articles SET status='pending', next_retry_at=NULL WHERE status IN ('failed','dead')"
+            "UPDATE articles SET status='pending', attempts=0, next_retry_at=NULL "
+            "WHERE status IN ('failed','dead')"
         )
         count = cursor.rowcount
     return {"queued": count}
@@ -221,6 +273,8 @@ def download_edition(edition_id: int) -> FileResponse:
 
 @app.post("/api/editions/{edition_id}/upload")
 async def upload(edition_id: int) -> dict[str, bool]:
+    if not rows("SELECT id FROM editions WHERE id=?", (edition_id,)):
+        raise HTTPException(404, "Выпуск не найден")
     return {"success": await upload_edition(edition_id)}
 
 

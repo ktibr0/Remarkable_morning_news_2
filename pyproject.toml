@@ -9,6 +9,7 @@ dependencies = [
   "feedparser==6.0.11",
   "httpx==0.28.1",
   "jinja2==3.1.6",
+  "lxml==6.1.1",
   "python-multipart==0.0.20",
   "trafilatura==2.0.0",
   "uvicorn[standard]==0.35.0",

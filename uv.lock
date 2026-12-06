@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -798,6 +798,7 @@ dependencies = [
     { name = "feedparser" },
     { name = "httpx" },
     { name = "jinja2" },
+    { name = "lxml" },
     { name = "python-multipart" },
     { name = "trafilatura" },
     { name = "uvicorn", extra = ["standard"] },
@@ -816,6 +817,7 @@ requires-dist = [
     { name = "feedparser", specifier = "==6.0.11" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "jinja2", specifier = "==3.1.6" },
+    { name = "lxml", specifier = "==6.1.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = "==8.4.1" },
     { name = "python-multipart", specifier = "==0.0.20" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.12.4" },

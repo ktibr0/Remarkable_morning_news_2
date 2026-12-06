@@ -39,10 +39,19 @@ Requirements:
 - Docker Engine with Compose v2.
 - Internet access from the server.
 
+Set a password for the web UI first. Create a `.env` file next to `docker-compose.yml`
+(it is already excluded from Git):
+
+```bash
+echo "APP_PASSWORD=choose-a-long-password" > .env
+```
+
 ```bash
 docker compose build
 docker compose up -d
 ```
+
+The browser asks for a login. The user name is `admin` unless you set `APP_USERNAME`.
 
 Open the web UI:
 
@@ -69,7 +78,7 @@ rmapi credentials are stored in the Docker volume `remarkable-news_rmapi_config`
 
 Runtime files are intentionally kept outside the image:
 
-- `./data`: SQLite database, PDFs, cached images, and logs (`news.db`, `editions/`, `images/`, `logs/`).
+- `./data`: SQLite database, PDFs, and logs (`news.db`, `editions/`, `logs/`). The `images/` folder is no longer written to; files left there by older versions are removed after the retention period.
 - `remarkable-news_rmapi_config`: rmapi cloud tokens and local rmapi configuration.
 
 Example backup:
@@ -113,9 +122,20 @@ The app is designed for one scheduler and one application process. Do not scale 
 
 ## Security
 
-The web dashboard has no built-in user account. It is intended for a trusted home network.
+Settings, read from the environment or from `.env`:
 
-Do not expose port `8000` directly to the internet. For remote access, use a VPN or a reverse proxy with TLS and authentication. Gotenberg is only reachable inside the Docker network.
+| Variable | Default | Effect |
+|---|---|---|
+| `APP_PASSWORD` | not set | When set, the web UI and API require HTTP Basic login. `/health` stays open for Docker's health check. When not set, the app logs a warning at startup and anyone who can reach the port has full control. |
+| `APP_USERNAME` | `admin` | User name for the login. |
+| `APP_ALLOW_PRIVATE_URLS` | `false` | The app refuses to fetch feeds, articles or images whose host resolves to a private, loopback, link-local or other non-public address, including after redirects. Set to `true` if you read feeds hosted on your own network, such as a local RSS bridge. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Proxies whose `X-Forwarded-*` headers uvicorn trusts. Set it to your reverse proxy's address if you use one. |
+
+Basic auth sends the password with every request, so over plain HTTP it is only as safe as your network. Do not expose port `8000` directly to the internet. For remote access, use a VPN or a reverse proxy with TLS. Gotenberg is only reachable inside the Docker network.
+
+The private-address check resolves each host before the request. A DNS server that changes its answer between that check and the connection can still get around it.
+
+Failed uploads to reMarkable Cloud are retried at the start of every later run until they succeed or the edition is removed by retention.
 
 Keep these files and folders out of Git:
 

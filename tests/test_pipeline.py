@@ -40,6 +40,7 @@ def test_pipeline_automatically_uploads_a_new_edition(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "collect", collect)
     monkeypatch.setattr(pipeline, "render_edition", render)
     monkeypatch.setattr(pipeline, "upload_edition", upload)
+    monkeypatch.setattr(pipeline, "failed_upload_ids", lambda: [])
     monkeypatch.setattr(pipeline, "cleanup_retention", lambda: 0)
     monkeypatch.setattr(pipeline, "get_settings", lambda: {"remarkable_enabled": True})
 
@@ -81,6 +82,7 @@ def test_failed_automatic_upload_marks_run_partial(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "collect", collect)
     monkeypatch.setattr(pipeline, "render_edition", render)
     monkeypatch.setattr(pipeline, "upload_edition", upload)
+    monkeypatch.setattr(pipeline, "failed_upload_ids", lambda: [])
     monkeypatch.setattr(pipeline, "cleanup_retention", lambda: 0)
     monkeypatch.setattr(pipeline, "get_settings", lambda: {"remarkable_enabled": True})
 

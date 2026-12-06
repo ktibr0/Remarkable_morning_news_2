@@ -21,6 +21,10 @@ services:
       XDG_DATA_HOME: /config
       RMAPI_CONFIG: /config/rmapi.conf
       RMAPI_CONCURRENT: "4"
+      APP_USERNAME: ${APP_USERNAME:-admin}
+      APP_PASSWORD: ${APP_PASSWORD:-}
+      APP_ALLOW_PRIVATE_URLS: ${APP_ALLOW_PRIVATE_URLS:-false}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
     volumes:
       - ./data:/data
       - rmapi_config:/config
